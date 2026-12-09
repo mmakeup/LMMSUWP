@@ -35,6 +35,14 @@
 
 #include "lmmsconfig.h"
 
+#ifdef LMMS_BUILD_UWP
+#include <windows.h>
+// getpid() is not available in UWP apps
+#define LMMS_GETPID() static_cast<int>(GetCurrentProcessId())
+#else
+#define LMMS_GETPID() getpid()
+#endif
+
 #if !(defined(LMMS_HAVE_SYS_IPC_H) && defined(LMMS_HAVE_SEMAPHORE_H))
 #define SYNC_WITH_SHM_FIFO
 
@@ -120,8 +128,8 @@ public:
 		m_data.create();
 		m_data->startPtr = m_data->endPtr = 0;
 		static int k = 0;
-		m_data->dataSem.semKey = ( getpid()<<10 ) + ++k;
-		m_data->messageSem.semKey = ( getpid()<<10 ) + ++k;
+		m_data->dataSem.semKey = ( LMMS_GETPID()<<10 ) + ++k;
+		m_data->messageSem.semKey = ( LMMS_GETPID()<<10 ) + ++k;
 		m_dataSem = SystemSemaphore{std::to_string(m_data->dataSem.semKey), 1u};
 		m_messageSem = SystemSemaphore{std::to_string(m_data->messageSem.semKey), 0u};
 	}

@@ -35,6 +35,13 @@ ADD_SUBDIRECTORY(tracks)
 
 LIST(APPEND LMMS_SRCS ${LMMS_COMMON_SRCS})
 
+if(LMMS_BUILD_UWP)
+	# Hosting plugins in a separate process (QProcess) is not possible in a UWP
+	# sandbox, and the only users of RemotePlugin (VST, ZynAddSubFx) are disabled.
+	list(REMOVE_ITEM LMMS_SRCS core/RemotePlugin.cpp)
+	list(REMOVE_ITEM LMMS_INCLUDES "${CMAKE_SOURCE_DIR}/include/RemotePlugin.h")
+endif()
+
 IF(WANT_QT6)
 	QT6_WRAP_UI(LMMS_UI_OUT ${LMMS_UIS})
 ELSE()
