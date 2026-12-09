@@ -26,6 +26,29 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
+      - name: Fetch submodules
+        # This repo has no submodule links in git (the folders are missing), so
+        # fetch every entry in .gitmodules directly. Skips folders already present.
+        shell: pwsh
+        run: |
+          $entries = git config -f .gitmodules --get-regexp '^submodule\..*\.path$'
+          foreach ($line in $entries) {
+            $key, $path = $line -split ' ', 2
+            $name = ($key -replace '^submodule\.', '') -replace '\.path$', ''
+            if ($path -eq 'doc/wiki') { continue }
+            if ((Test-Path $path) -and (Get-ChildItem $path -Force | Select-Object -First 1)) {
+              Write-Host "Skipping $path (already present)"
+              continue
+            }
+            $url = git config -f .gitmodules --get "submodule.$name.url"
+            $branch = git config -f .gitmodules --get "submodule.$name.branch"
+            $cloneArgs = @('clone', '--depth', '1', '--recurse-submodules', '--shallow-submodules')
+            if ($branch) { $cloneArgs += @('--branch', $branch) }
+            $cloneArgs += @($url, $path)
+            Write-Host "Cloning $url -> $path"
+            git @cloneArgs
+            if ($LASTEXITCODE -ne 0) { throw "Failed to clone $url" }
+          }
       - name: Create vcpkg cache directories
         shell: pwsh
         run: |
