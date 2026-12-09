@@ -29,25 +29,53 @@ jobs:
       - name: Fetch submodules
         # This repo has no submodule links in git (the folders are missing), so
         # fetch every entry in .gitmodules directly. Skips folders already present.
+        # If .gitmodules is missing/empty (e.g. dotfiles were not uploaded), a built-in
+        # list of the submodules this UWP build needs is used instead.
         shell: pwsh
         run: |
-          $entries = git config -f .gitmodules --get-regexp '^submodule\..*\.path$'
-          foreach ($line in $entries) {
-            $key, $path = $line -split ' ', 2
-            $name = ($key -replace '^submodule\.', '') -replace '\.path$', ''
-            if ((Test-Path $path) -and (Get-ChildItem $path -Force | Select-Object -First 1)) {
-              Write-Host "Skipping $path (already present)"
+          $ErrorActionPreference = 'Stop'
+          $subs = @()
+          if (Test-Path .gitmodules) {
+            $lines = @(git config -f .gitmodules --get-regexp '^submodule\..*\.path$')
+            $global:LASTEXITCODE = 0   # "no match" is exit code 1 and must not fail the step
+            foreach ($line in $lines) {
+              $key, $path = $line -split ' ', 2
+              $name = ($key -replace '^submodule\.', '') -replace '\.path$', ''
+              $url = git config -f .gitmodules --get "submodule.$name.url"
+              $branch = git config -f .gitmodules --get "submodule.$name.branch"   # exit 1 = no branch set
+              $global:LASTEXITCODE = 0
+              $subs += [pscustomobject]@{ Path = $path; Url = $url; Branch = $branch }
+            }
+          }
+          if ($subs.Count -eq 0) {
+            Write-Warning '.gitmodules is missing or has no entries; using the built-in submodule list'
+            $fallback = @(
+              'src/3rdparty/ringbuffer|https://github.com/JohannesLorenz/ringbuffer.git|',
+              'plugins/Xpressive/exprtk|https://github.com/ArashPartow/exprtk|release',
+              'plugins/FreeBoy/game-music-emu|https://github.com/libgme/game-music-emu.git|',
+              'plugins/OpulenZ/adplug|https://github.com/adplug/adplug.git|',
+              'plugins/Sid/resid/resid|https://github.com/libsidplayfp/resid|',
+              'plugins/LadspaEffect/swh/ladspa|https://github.com/swh/ladspa|',
+              'plugins/LadspaEffect/tap/tap-plugins|https://github.com/lmms/tap-plugins|'
+            )
+            foreach ($f in $fallback) {
+              $p, $u, $b = $f -split '\|'
+              $subs += [pscustomobject]@{ Path = $p; Url = $u; Branch = $b }
+            }
+          }
+          foreach ($sub in $subs) {
+            if ((Test-Path $sub.Path) -and (Get-ChildItem $sub.Path -Force | Select-Object -First 1)) {
+              Write-Host "Skipping $($sub.Path) (already present)"
               continue
             }
-            $url = git config -f .gitmodules --get "submodule.$name.url"
-            $branch = git config -f .gitmodules --get "submodule.$name.branch"
             $cloneArgs = @('clone', '--depth', '1', '--recurse-submodules', '--shallow-submodules')
-            if ($branch) { $cloneArgs += @('--branch', $branch) }
-            $cloneArgs += @($url, $path)
-            Write-Host "Cloning $url -> $path"
+            if ($sub.Branch) { $cloneArgs += @('--branch', $sub.Branch) }
+            $cloneArgs += @($sub.Url, $sub.Path)
+            Write-Host "Cloning $($sub.Url) -> $($sub.Path)"
             git @cloneArgs
-            if ($LASTEXITCODE -ne 0) { throw "Failed to clone $url" }
+            if ($LASTEXITCODE -ne 0) { throw "Failed to clone $($sub.Url)" }
           }
+          $global:LASTEXITCODE = 0
       - name: Create vcpkg cache directories
         shell: pwsh
         run: |
