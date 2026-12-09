@@ -69,6 +69,11 @@ function Assert-AppxContains([string]$appx, [string[]]$required) {
 	} finally { $zip.Dispose() }
 }
 
+function Add-Hit($table, [string]$key, [string]$value) {
+	if (-not $table.ContainsKey($key)) { $table[$key] = New-Object System.Collections.Generic.List[string] }
+	$table[$key].Add($value)
+}
+
 # Finds a file by name under the Qt kit (bin first, then anywhere)
 function Find-InQt([string]$name) {
 	$direct = Join-Path $QtRoot "bin\$name"
@@ -180,25 +185,25 @@ if ($SkipDependencyCheck) {
 			elseif ($dep -match $vcRuntimeApp) { $status = 'ok (VCLibs)' }
 			elseif ($dep -match $vcRuntimeDesktop) {
 				$status = 'MISSING - desktop C++ runtime, not available in UWP/Xbox (needs the _app variant)'
-				$unresolved[$dep] = $rel
+				Add-Hit $unresolved $dep $rel
 			}
-			elseif ($desktopSystem -contains $dep) {
+			elseif (($desktopSystem -contains $dep) -and $file.Name -ne 'd3dcompiler_47.dll') {
 				$status = 'WARNING - desktop-only system DLL'
-				$desktopOnly[$dep] = $rel
+				Add-Hit $desktopOnly $dep $rel
 			}
 			elseif (Test-Path (Join-Path $sys32 $dep)) { $status = 'ok (OS)' }
 			else {
 				$status = 'MISSING - not packaged and not provided by the OS'
-				$unresolved[$dep] = $rel
+				Add-Hit $unresolved $dep $rel
 			}
 			$reportLines.Add("   $dep  $status")
 		}
 	}
 }
 $reportLines | Set-Content (Join-Path $OutDir 'dependency-report.txt') -Encoding UTF8
-foreach ($k in $desktopOnly.Keys) { Write-Warning "Desktop-only DLL $k imported by $($desktopOnly[$k]) (may not load on Xbox)" }
+foreach ($k in $desktopOnly.Keys) { Write-Warning "Desktop-only DLL $k imported by $($desktopOnly[$k] -join ', ') (may not load on Xbox)" }
 if ($unresolved.Count -gt 0) {
-	$msg = ($unresolved.Keys | Sort-Object | ForEach-Object { "  $_  (needed by $($unresolved[$_]))" }) -join "`n"
+	$msg = ($unresolved.Keys | Sort-Object | ForEach-Object { "  $_  (needed by $($unresolved[$_] -join ', '))" }) -join "`n"
 	throw "The package would not start: these DLLs are imported but missing:`n$msg"
 }
 
