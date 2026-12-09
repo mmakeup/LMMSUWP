@@ -35,7 +35,6 @@ jobs:
           foreach ($line in $entries) {
             $key, $path = $line -split ' ', 2
             $name = ($key -replace '^submodule\.', '') -replace '\.path$', ''
-            if ($path -eq 'doc/wiki') { continue }
             if ((Test-Path $path) -and (Get-ChildItem $path -Force | Select-Object -First 1)) {
               Write-Host "Skipping $path (already present)"
               continue
