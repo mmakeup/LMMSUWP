@@ -1,11 +1,7 @@
 ---
 name: doxygen
 on:
-  workflow_dispatch: # allow manual run
-  push:
-    branches: # only auto-run on pushing to main|master branch
-      - main
-      - master
+  workflow_dispatch: # manual only; docs deployment is not part of the UWP build
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

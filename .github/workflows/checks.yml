@@ -1,6 +1,8 @@
 ---
 name: checks
-'on': [push, pull_request]
+# Upstream lint checks need real git submodules (e.g. Carla) and are not part of the UWP build,
+# so they only run when started by hand.
+'on': [workflow_dispatch]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
