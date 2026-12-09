@@ -93,6 +93,7 @@ jobs:
             -DTARGET_UARCH=official `
             -DUSE_COMPILE_CACHE=ON `
             -DUSE_WERROR=OFF `
+            -DWANT_PORTAUDIO=OFF `
             -DWANT_QT6=OFF
       - name: Build
         run: cmake --build build

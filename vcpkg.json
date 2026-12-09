@@ -63,7 +63,8 @@
 		},
 		{
 			"name": "portaudio",
-			"default-features": false
+			"default-features": false,
+			"platform": "!uwp"
 		},
 		{
 			"name": "sdl2",
