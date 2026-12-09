@@ -26,6 +26,11 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
+      - name: Create vcpkg cache directories
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DOWNLOADS | Out-Null
       - name: Cache vcpkg binary packages
         uses: actions/cache@v6
         with:
