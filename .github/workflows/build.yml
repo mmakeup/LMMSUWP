@@ -1,0 +1,126 @@
+---
+name: build
+'on': [push, pull_request, workflow_dispatch]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  xbox-uwp-x64:
+    name: xbox-uwp-x64
+    # VS 2022 (v143) is used because the prebuilt Qt 5.15 UWP kit is built with MSVC 2019 (v142)
+    # and the two toolsets are binary compatible. The v145 toolset of VS 2026 is not.
+    runs-on: windows-2022
+    env:
+      QT_VERSION: 5.15.1
+      QT_ARCH: win64_msvc2019_winrt_x64
+      QT_DIR: C:\Qt-uwp
+      CCACHE_MAXSIZE: 0
+      CCACHE_NOCOMPRESS: 1
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      VCPKG_DEFAULT_BINARY_CACHE: C:\vcpkg-cache\archives
+      VCPKG_BINARY_SOURCES: clear;files,C:\vcpkg-cache\archives,readwrite
+      VCPKG_DOWNLOADS: C:\vcpkg-cache\downloads
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v6
+        with:
+          key: vcpkg-bin-uwp-x64-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-bin-uwp-x64-
+          path: C:\vcpkg-cache\archives
+      - name: Cache vcpkg downloads
+        uses: actions/cache@v6
+        with:
+          key: vcpkg-dl-uwp-x64-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-dl-uwp-x64-
+          path: C:\vcpkg-cache\downloads
+      - name: Cache Qt UWP kit
+        id: cache-qt
+        uses: actions/cache@v6
+        with:
+          key: qt-uwp-${{ env.QT_VERSION }}-${{ env.QT_ARCH }}
+          path: ${{ env.QT_DIR }}
+      - name: Cache ccache data
+        uses: actions/cache@v6
+        with:
+          key: "ccache-${{ github.job }}-x64-${{ github.ref }}\
+            -${{ github.run_id }}"
+          restore-keys: |
+            ccache-${{ github.job }}-x64-${{ github.ref }}-
+            ccache-${{ github.job }}-x64-
+          path: ~\AppData\Local\ccache
+      - name: Install tools
+        run: choco install ccache
+      - name: Install Qt 5.15 UWP x64
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install "aqtinstall>=3.1,<4"
+          python -m aqt install-qt windows winrt $env:QT_VERSION $env:QT_ARCH --outputdir $env:QT_DIR
+      - name: Locate Qt
+        run: |
+          $qt = Get-ChildItem "$env:QT_DIR\$env:QT_VERSION" -Directory |
+            Where-Object { Test-Path "$($_.FullName)\bin\qmake.exe" } | Select-Object -First 1
+          if (-not $qt) { throw "Qt UWP kit not found in $env:QT_DIR" }
+          echo "QT_ROOT=$($qt.FullName)" | Tee-Object -Append -FilePath $env:GITHUB_ENV
+      - name: Set up MSVC UWP build environment
+        uses: ilammy/msvc-dev-cmd@v1.13.0
+        with:
+          arch: x64
+          uwp: true
+      - name: Verify UWP toolchain
+        run: |
+          cl 2>&1 | Select-Object -First 1
+          if ($env:LIB -notmatch 'store') { throw "The MSVC UWP libraries (lib\x64\store) are not installed" }
+          echo "WindowsSDKVersion=$env:WindowsSDKVersion"
+      - name: Configure
+        run: |
+          ccache --zero-stats
+          cmake -S . `
+            -B build `
+            -G Ninja `
+            --toolchain "$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$PWD/cmake/toolchains/x64-uwp-vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-uwp `
+            -DVCPKG_HOST_TRIPLET=x64-windows `
+            -DCMAKE_PREFIX_PATH="$env:QT_ROOT" `
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+            -DTARGET_UARCH=official `
+            -DUSE_COMPILE_CACHE=ON `
+            -DUSE_WERROR=OFF `
+            -DWANT_QT6=OFF
+      - name: Build
+        run: cmake --build build
+      - name: Install into package layout
+        run: cmake --install build --prefix "$PWD/uwp-install"
+      - name: Package (.appx / .msix)
+        shell: powershell
+        env:
+          UWP_SIGNING_PFX_BASE64: ${{ secrets.UWP_SIGNING_PFX_BASE64 }}
+          UWP_SIGNING_PFX_PASSWORD: ${{ secrets.UWP_SIGNING_PFX_PASSWORD }}
+        run: |
+          & cmake/uwp/package.ps1 `
+            -InstallDir "$PWD\uwp-install" `
+            -QtRoot "$env:QT_ROOT" `
+            -VcpkgBin "$PWD\build\vcpkg_installed\x64-uwp\bin" `
+            -OutDir "$PWD\uwp-out" `
+            -Version "1.0.${{ github.run_number }}.0"
+      - name: Upload Xbox package
+        uses: actions/upload-artifact@v7
+        with:
+          name: LMMS-Xbox-x64
+          path: uwp-out
+      - name: Trim ccache and print statistics
+        run: |
+          ccache --cleanup
+          echo "[ccache config]"
+          ccache --show-config
+          echo "[ccache stats]"
+          ccache --show-stats --verbose
+        env:
+          CCACHE_MAXSIZE: 500MB
