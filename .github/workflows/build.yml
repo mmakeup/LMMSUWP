@@ -145,7 +145,18 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: LMMS-Xbox-x64
-          path: uwp-out
+          path: |
+            uwp-out
+            !uwp-out/layout
+      - name: Upload package diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: LMMS-Xbox-diagnostics
+          if-no-files-found: ignore
+          path: |
+            uwp-out/dependency-report.txt
+            uwp-out/PACKAGE-CONTENTS.txt
       - name: Trim ccache and print statistics
         run: |
           ccache --cleanup

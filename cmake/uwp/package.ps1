@@ -1,12 +1,19 @@
 # Packages an installed LMMS UWP build into a signed .appx / .msix that can be
 # installed on an Xbox in Dev Mode through the Xbox Device Portal.
 #
-# Run from a Visual Studio developer environment (dumpbin on PATH is optional)
+# Run from a Visual Studio developer environment (dumpbin must be on PATH)
 # with Windows PowerShell 5.1 (needs New-SelfSignedCertificate).
 #
 # Signing: set UWP_SIGNING_PFX_BASE64 (+ UWP_SIGNING_PFX_PASSWORD) to reuse a
 # certificate whose subject equals -Publisher. Otherwise a throwaway
 # self-signed certificate is generated and its public part (.cer) is output.
+#
+# The script FAILS the build when a binary in the package needs a DLL that is
+# not in the package (and not provided by the OS / VCLibs). Shipping such a
+# package makes the app close instantly on launch, which on Xbox looks like a
+# crash back to the home screen. Diagnostics written to -OutDir:
+#   dependency-report.txt  every binary and every DLL it imports, with status
+#   PACKAGE-CONTENTS.txt   every file that went into the package
 
 [CmdletBinding()]
 param(
@@ -20,7 +27,9 @@ param(
 	# Four-part package version
 	[string]$Version = '1.0.0.0',
 	[string]$PackageName = 'LMMS.Xbox.Dev',
-	[string]$Publisher = 'CN=LMMS Dev'
+	[string]$Publisher = 'CN=LMMS Dev',
+	# Only for local experiments: do not verify DLL dependencies
+	[switch]$SkipDependencyCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,6 +57,27 @@ function Get-AppxIdentityVersion([string]$appx) {
 	} finally { $zip.Dispose() }
 }
 
+function Assert-AppxContains([string]$appx, [string[]]$required) {
+	Add-Type -AssemblyName System.IO.Compression.FileSystem
+	$zip = [IO.Compression.ZipFile]::OpenRead($appx)
+	try {
+		$names = @{}
+		foreach ($e in $zip.Entries) { $names[[Uri]::UnescapeDataString($e.FullName).ToLower()] = $true }
+		foreach ($r in $required) {
+			if (-not $names.ContainsKey($r.ToLower())) { throw "$([IO.Path]::GetFileName($appx)) does not contain $r" }
+		}
+	} finally { $zip.Dispose() }
+}
+
+# Finds a file by name under the Qt kit (bin first, then anywhere)
+function Find-InQt([string]$name) {
+	$direct = Join-Path $QtRoot "bin\$name"
+	if (Test-Path $direct) { return $direct }
+	$hit = Get-ChildItem $QtRoot -Recurse -Filter $name -ErrorAction SilentlyContinue | Select-Object -First 1
+	if ($hit) { return $hit.FullName }
+	return $null
+}
+
 $makeappx = Find-SdkTool 'makeappx.exe'
 $signtool = Find-SdkTool 'signtool.exe'
 
@@ -63,9 +93,13 @@ if (-not (Test-Path (Join-Path $layout 'lmms.exe'))) {
 }
 
 # --- 2. Qt runtime ---
+# NOTE: do not pass --no-angle. Qt's WinRT platform plugin (qwinrt.dll) links
+# against ANGLE (libEGL.dll / libGLESv2.dll); without them the plugin cannot load
+# and the app exits during startup. --no-opengl-sw is fine: opengl32sw.dll is a
+# desktop software rasterizer that cannot be used in a UWP package.
 $windeployqt = Join-Path $QtRoot 'bin\windeployqt.exe'
 if (Test-Path $windeployqt) {
-	& $windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --no-angle `
+	& $windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw `
 		--dir $layout (Join-Path $layout 'lmms.exe')
 	if ($LASTEXITCODE -ne 0) { Write-Warning "windeployqt exited with $LASTEXITCODE, falling back to manual copy" }
 }
@@ -84,6 +118,26 @@ if (-not (Test-Path (Join-Path $layout 'platforms\qwinrt.dll'))) {
 	throw 'Qt platform plugin platforms\qwinrt.dll is missing from the package layout'
 }
 
+# ANGLE (OpenGL ES on top of Direct3D 11) used by the WinRT platform plugin
+foreach ($n in 'libEGL.dll', 'libGLESv2.dll') {
+	$dst = Join-Path $layout $n
+	if (-not (Test-Path $dst)) {
+		$src = Find-InQt $n
+		if ($src) { Copy-Item $src $dst; Write-Host "Added $n from $src" }
+		else { Write-Warning "$n not found in the Qt kit; the dependency check below decides whether that is fatal" }
+	}
+}
+# Shader compiler used by ANGLE
+if (-not (Test-Path (Join-Path $layout 'd3dcompiler_47.dll'))) {
+	$d3dc = Find-InQt 'd3dcompiler_47.dll'
+	if (-not $d3dc) {
+		$redist = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Redist\D3D\x64\d3dcompiler_47.dll'
+		if (Test-Path $redist) { $d3dc = $redist }
+	}
+	if ($d3dc) { Copy-Item $d3dc (Join-Path $layout 'd3dcompiler_47.dll'); Write-Host "Added d3dcompiler_47.dll from $d3dc" }
+	else { Write-Warning 'd3dcompiler_47.dll not found; ANGLE may be unable to compile shaders' }
+}
+
 # --- 3. vcpkg dependency DLLs ---
 if (Test-Path $VcpkgBin) {
 	Get-ChildItem $VcpkgBin -Filter '*.dll' | Copy-Item -Destination $layout -Force
@@ -91,25 +145,61 @@ if (Test-Path $VcpkgBin) {
 	Write-Warning "vcpkg bin directory $VcpkgBin not found; no dependency DLLs were added"
 }
 
-# --- 4. Report DLL dependencies that are neither packaged nor provided by the OS ---
-$dumpbin = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
-if ($dumpbin) {
+# --- 4. Verify every DLL import is satisfied (fails the build when not) ---
+$reportLines = New-Object System.Collections.Generic.List[string]
+$unresolved = @{}
+$desktopOnly = @{}
+if ($SkipDependencyCheck) {
+	Write-Warning 'DLL dependency check skipped'
+} else {
+	$dumpbin = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+	if (-not $dumpbin) { throw 'dumpbin.exe not found on PATH (run from a Visual Studio developer prompt) - cannot verify package dependencies' }
+
 	$have = @{}
 	Get-ChildItem $layout -Recurse -Filter '*.dll' | ForEach-Object { $have[$_.Name.ToLower()] = $true }
-	$missing = @{}
+	$sys32 = Join-Path $env:windir 'System32'
+	# Provided on the device by the Microsoft.VCLibs framework package
+	$vcRuntimeApp = '^(vcruntime140|vcruntime140_1|msvcp140|msvcp140_1|msvcp140_2|msvcp140_atomic_wait|msvcp140_codecvt_ids|concrt140|vccorlib140)_app\.dll$'
+	# Desktop C++ runtime: present on a build machine, NOT available to a UWP app on Xbox
+	$vcRuntimeDesktop = '^(vcruntime140|vcruntime140_1|msvcp140|msvcp140_1|msvcp140_2|msvcp140_atomic_wait|msvcp140_codecvt_ids|concrt140|vccorlib140|vcomp140)\.dll$'
+	# Desktop-only system DLLs: a UWP binary should not import these by name
+	$desktopSystem = @('user32.dll', 'gdi32.dll', 'shell32.dll', 'advapi32.dll', 'comctl32.dll', 'comdlg32.dll',
+		'imm32.dll', 'winmm.dll', 'shlwapi.dll', 'version.dll', 'setupapi.dll', 'psapi.dll', 'oleaut32.dll')
+
 	Get-ChildItem $layout -Recurse -Include '*.dll', '*.exe' | ForEach-Object {
 		$file = $_
-		& $dumpbin.Source /nologo /dependents $file.FullName | ForEach-Object {
-			if ($_ -match '^\s+(\S+\.dll)\s*$') {
-				$dep = $Matches[1].ToLower()
-				if (-not $have[$dep] -and $dep -notmatch '^(api|ext)-ms-' -and
-					-not (Test-Path (Join-Path $env:windir "System32\$dep"))) {
-					$missing[$dep] = $file.Name
-				}
+		$rel = $file.FullName.Substring($layout.Length + 1)
+		$reportLines.Add("== $rel")
+		$deps = @(& $dumpbin.Source /nologo /dependents $file.FullName | ForEach-Object {
+			if ($_ -match '^\s+(\S+\.dll)\s*$') { $Matches[1].ToLower() }
+		})
+		foreach ($dep in ($deps | Sort-Object -Unique)) {
+			$status = 'ok (packaged)'
+			if ($have[$dep]) { }
+			elseif ($dep -match '^(api|ext)-ms-') { $status = 'ok (OS api-set)' }
+			elseif ($dep -match $vcRuntimeApp) { $status = 'ok (VCLibs)' }
+			elseif ($dep -match $vcRuntimeDesktop) {
+				$status = 'MISSING - desktop C++ runtime, not available in UWP/Xbox (needs the _app variant)'
+				$unresolved[$dep] = $rel
 			}
+			elseif ($desktopSystem -contains $dep) {
+				$status = 'WARNING - desktop-only system DLL'
+				$desktopOnly[$dep] = $rel
+			}
+			elseif (Test-Path (Join-Path $sys32 $dep)) { $status = 'ok (OS)' }
+			else {
+				$status = 'MISSING - not packaged and not provided by the OS'
+				$unresolved[$dep] = $rel
+			}
+			$reportLines.Add("   $dep  $status")
 		}
 	}
-	foreach ($k in $missing.Keys) { Write-Warning "Unresolved dependency $k (needed by $($missing[$k]))" }
+}
+$reportLines | Set-Content (Join-Path $OutDir 'dependency-report.txt') -Encoding UTF8
+foreach ($k in $desktopOnly.Keys) { Write-Warning "Desktop-only DLL $k imported by $($desktopOnly[$k]) (may not load on Xbox)" }
+if ($unresolved.Count -gt 0) {
+	$msg = ($unresolved.Keys | Sort-Object | ForEach-Object { "  $_  (needed by $($unresolved[$_]))" }) -join "`n"
+	throw "The package would not start: these DLLs are imported but missing:`n$msg"
 }
 
 # --- 5. VCLibs framework package (C++ runtime for UWP) ---
@@ -138,7 +228,13 @@ Copy-Item (Join-Path $here 'Assets\*.png') $assets -Force
 $manifest = Get-Content (Join-Path $here 'AppxManifest.xml.in') -Raw
 $manifest = $manifest.Replace('@PACKAGE_NAME@', $PackageName).Replace('@PUBLISHER@', $Publisher).
 	Replace('@VERSION@', $Version).Replace('@VCLIBS_MIN_VERSION@', $vclibsVersion)
+try { $null = [xml]$manifest } catch { throw "AppxManifest.xml is not well-formed: $_" }
 [IO.File]::WriteAllText((Join-Path $layout 'AppxManifest.xml'), $manifest, (New-Object Text.UTF8Encoding $false))
+
+# Record exactly what is being packaged
+Get-ChildItem $layout -Recurse -File | Sort-Object FullName | ForEach-Object {
+	'{0,12}  {1}' -f $_.Length, $_.FullName.Substring($layout.Length + 1)
+} | Set-Content (Join-Path $OutDir 'PACKAGE-CONTENTS.txt') -Encoding UTF8
 
 # --- 7. Pack ---
 $appx = Join-Path $OutDir 'LMMS-Xbox-x64.appx'
@@ -146,6 +242,7 @@ $msix = Join-Path $OutDir 'LMMS-Xbox-x64.msix'
 foreach ($f in $appx, $msix) {
 	& $makeappx pack /d $layout /p $f /o
 	if ($LASTEXITCODE -ne 0) { throw "makeappx failed for $f" }
+	Assert-AppxContains $f @('lmms.exe', 'AppxManifest.xml', 'platforms/qwinrt.dll', 'Qt5Core.dll', 'Qt5Gui.dll', 'Qt5Widgets.dll')
 }
 
 # --- 8. Sign ---
@@ -187,6 +284,11 @@ Installing LMMS on an Xbox (Retail Dev Mode)
 3. Choose LMMS-Xbox-x64.appx (or .msix). Under "Dependencies" add Microsoft.VCLibs.x64.14.00.appx
    unless the console already has it. If the portal asks for a certificate, add LMMS-Dev-Certificate.cer.
 4. Start the installation and launch LMMS from the "Dev Home" / "My games & apps" list.
+
+If LMMS closes right after starting: the app writes lmms-uwp.log to its local data folder
+(LocalState). Open it through the Device Portal file explorer (or, on a Windows PC, under
+%LOCALAPPDATA%\Packages\<package family name>\LocalState). It contains Qt's plugin-loading
+errors. dependency-report.txt and PACKAGE-CONTENTS.txt next to this file list what was packaged.
 
 Package: $PackageName $Version (x64)   Publisher: $Publisher
 "@ | Set-Content (Join-Path $OutDir 'INSTALL-ON-XBOX.txt') -Encoding UTF8

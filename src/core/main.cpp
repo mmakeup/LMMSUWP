@@ -36,6 +36,12 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTextStream>
+#ifdef LMMS_BUILD_UWP
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QStandardPaths>
+#endif
 
 #ifdef LMMS_BUILD_WIN32
 #include <windows.h>
@@ -250,9 +256,69 @@ int noInputFileError()
 }
 
 
+#ifdef LMMS_BUILD_UWP
+// A UWP app has no console, and when it dies during startup (e.g. Qt cannot load
+// its platform plugin) the Xbox simply returns to the home screen. Write every Qt
+// message, including plugin load errors, to lmms-uwp.log in the app's local data
+// folder so there is something to read afterwards.
+namespace
+{
+	QFile* g_uwpLog = nullptr;
+
+	void uwpMessageHandler(QtMsgType type, const QMessageLogContext&, const QString& msg)
+	{
+		if (g_uwpLog == nullptr || !g_uwpLog->isOpen()) { return; }
+
+		const char* level = "INFO";
+		switch (type)
+		{
+			case QtDebugMsg: level = "DEBUG"; break;
+			case QtInfoMsg: level = "INFO"; break;
+			case QtWarningMsg: level = "WARN"; break;
+			case QtCriticalMsg: level = "ERROR"; break;
+			case QtFatalMsg: level = "FATAL"; break;
+		}
+
+		QByteArray line = QDateTime::currentDateTime().toString(Qt::ISODateWithMs).toUtf8();
+		line += " [";
+		line += level;
+		line += "] ";
+		line += msg.toUtf8();
+		line += "\n";
+		g_uwpLog->write(line);
+		g_uwpLog->flush();
+	}
+
+	void installUwpLogger()
+	{
+		QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+		if (dir.isEmpty()) { dir = QDir::tempPath(); }
+		QDir().mkpath(dir);
+
+		g_uwpLog = new QFile(dir + "/lmms-uwp.log");
+		if (!g_uwpLog->open(QIODevice::WriteOnly | QIODevice::Truncate))
+		{
+			delete g_uwpLog;
+			g_uwpLog = nullptr;
+			return;
+		}
+
+		// Make Qt report why a plugin (especially platforms/qwinrt.dll) fails to load
+		qputenv("QT_DEBUG_PLUGINS", "1");
+		qInstallMessageHandler(uwpMessageHandler);
+		qInfo() << "LMMS UWP starting, log file:" << g_uwpLog->fileName();
+	}
+}
+#endif // LMMS_BUILD_UWP
+
+
 int main( int argc, char * * argv )
 {
 	using namespace lmms;
+
+#ifdef LMMS_BUILD_UWP
+	installUwpLogger();
+#endif
 
 	bool coreOnly = false;
 	bool fullscreen = true;

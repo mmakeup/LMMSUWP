@@ -706,11 +706,21 @@ void ConfigManager::initPortableWorkingDir()
 
 void ConfigManager::initInstalledWorkingDir()
 {
+#ifdef LMMS_BUILD_UWP
+	// A UWP app can only write to its own local data folder. The Documents
+	// library and the home directory are not accessible (and do not exist on Xbox).
+	QString localData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+	if (localData.isEmpty()) { localData = QDir::tempPath(); }
+	QDir().mkpath(localData);
+	m_workingDir = localData + "/lmms/";
+	m_lmmsRcFile = localData + "/.lmmsrc.xml";
+#else
 	m_workingDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/lmms/";
 	m_lmmsRcFile = QDir::home().absolutePath() +"/.lmmsrc.xml";
 	// Detect < 1.2.0 working directory as a courtesy
 	if ( QFileInfo( QDir::home().absolutePath() + "/lmms/projects/" ).exists() )
 		m_workingDir = QDir::home().absolutePath() + "/lmms/";
+#endif
 }
 
 void ConfigManager::initDevelopmentWorkingDir()
