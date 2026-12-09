@@ -45,6 +45,13 @@
 #include <process.h>
 #endif
 
+// getpid() is not available in UWP apps
+#ifdef LMMS_BUILD_UWP
+#define LMMS_MAIN_GETPID() static_cast<int>(GetCurrentProcessId())
+#else
+#define LMMS_MAIN_GETPID() getpid()
+#endif
+
 #ifdef LMMS_HAVE_UNISTD_H
 #include <unistd.h>
 #endif
@@ -348,7 +355,7 @@ int main( int argc, char * * argv )
 	NotePlayHandleManager::init();
 
 	// initialize RNG
-	srand( getpid() + time( 0 ) );
+	srand( LMMS_MAIN_GETPID() + time( 0 ) );
 
 	disableDenormals();
 
@@ -765,7 +772,7 @@ int main( int argc, char * * argv )
 
 		// re-intialize RNG - shared libraries might have srand() or
 		// srandom() calls in their init procedure
-		srand( getpid() + time( 0 ) );
+		srand( LMMS_MAIN_GETPID() + time( 0 ) );
 
 		// recover a file?
 		QString recoveryFile = ConfigManager::inst()->recoveryFile();
