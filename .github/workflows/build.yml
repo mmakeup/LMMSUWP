@@ -124,7 +124,9 @@ jobs:
             -DWANT_CALF=OFF `
             -DWANT_QT6=OFF
       - name: Build
-        run: cmake --build build
+        # "-k 0" is Ninja's keep-going: compile everything that can compile and report
+        # every error in one run instead of stopping at the first failure.
+        run: cmake --build build -- -k 0
       - name: Install into package layout
         run: cmake --install build --prefix "$PWD/uwp-install"
       - name: Package (.appx / .msix)

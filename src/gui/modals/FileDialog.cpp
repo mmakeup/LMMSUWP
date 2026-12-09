@@ -28,7 +28,9 @@
 #include <QUrl>
 #include <QListView>
 #include <QStandardPaths>
+#ifdef LMMS_BUILD_LINUX
 #include <QStorageInfo>
+#endif
 #include <QStringList>
 
 #include "ConfigManager.h"

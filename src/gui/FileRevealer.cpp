@@ -27,7 +27,9 @@
 #include <QDesktopServices>
 #include <QDebug>
 #include <QDir>
+#ifndef LMMS_BUILD_UWP
 #include <QProcess>
+#endif
 #include <QString>
 #include <QRegularExpression>
 #include <QUrl>
@@ -37,6 +39,17 @@
 
 namespace lmms::gui {
 bool FileRevealer::s_canSelect = false;
+
+#ifdef LMMS_BUILD_UWP
+
+// An Xbox app cannot launch a file manager; revealing files is a no-op there.
+const QString& FileRevealer::getDefaultFileManager() { static const QString none; return none; }
+void FileRevealer::openDir(const QFileInfo) {}
+const QStringList& FileRevealer::getSelectCommand() { static const QStringList none; return none; }
+void FileRevealer::reveal(const QFileInfo) {}
+bool FileRevealer::supportsArg(const QString&, const QString&) { return false; }
+
+#else // !LMMS_BUILD_UWP
 
 const QString& FileRevealer::getDefaultFileManager()
 {
@@ -179,5 +192,7 @@ bool FileRevealer::supportsArg(const QString& command, const QString& arg)
 	QString output = process.readAllStandardOutput() + process.readAllStandardError();
 	return output.contains(arg);
 }
+
+#endif // LMMS_BUILD_UWP
 
 } // namespace lmms::gui

@@ -140,6 +140,7 @@ LmmsStyle::LmmsStyle() :
 	file.open( QIODevice::ReadOnly );
 	qApp->setStyleSheet( file.readAll() );
 
+#ifndef LMMS_BUILD_UWP
 	m_styleReloader.addPath(QFileInfo{file}.absoluteFilePath());
 	connect(&m_styleReloader, &QFileSystemWatcher::fileChanged, this,
 		[this](const QString& path)
@@ -162,6 +163,7 @@ LmmsStyle::LmmsStyle() :
 			}
 		}
 	);
+#endif // !LMMS_BUILD_UWP
 
 	if( s_palette != nullptr ) { qApp->setPalette( *s_palette ); }
 
